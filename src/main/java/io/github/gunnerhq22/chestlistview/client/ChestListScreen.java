@@ -3,14 +3,15 @@ package io.github.gunnerhq22.chestlistview.client;
 import io.github.gunnerhq22.chestlistview.client.ChestListSettings.DetailType;
 import io.github.gunnerhq22.chestlistview.client.ChestListSettings.TextSize;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.screens.inventory.ContainerScreen;
+import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.locale.Language;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
@@ -43,6 +44,8 @@ final class ChestListScreen extends ContainerScreen {
     private static final float HEADER_RANGE_SCALE = 0.8F;
     private static final int ROW_TEXT_RIGHT = ROW_RIGHT - 3;
     private static final int TOOLTIP_DEFAULT_COLOR = 0xFFFFFF;
+    private static final int SEARCH_MATCH_FILL = 0x506EF290;
+    private static final int SEARCH_MATCH_OUTLINE = 0xFF387E49;
     private static final int SETTINGS_BUTTON_HEIGHT = 16;
     private static final int SETTINGS_ROW_PITCH = 18;
 
@@ -56,7 +59,12 @@ final class ChestListScreen extends ContainerScreen {
     private boolean suppressToggleRelease;
     private final Button[] controls = new Button[5];
     private final Map<Integer, SearchEntry> searchEntries = new HashMap<>();
+    private final StorageSearchSession searchSession;
+    private final StationaryStorage.Location storageLocation;
+    private ClientLevel openedLevel;
+    private int indexedStateId;
     private EditBox searchBox;
+    private Button clearSearchButton;
     private boolean searchOpen;
     private String query = "";
     private String[] searchTerms = {};
@@ -71,11 +79,14 @@ final class ChestListScreen extends ContainerScreen {
     private int textSizeLabelY;
     private int rowCountLabelY;
 
-    ChestListScreen(ChestMenu menu, Inventory inventory, Component title, ChestViewPreference preference, String preferenceKey) {
+    ChestListScreen(ChestMenu menu, Inventory inventory, Component title, ChestViewPreference preference,
+                    String preferenceKey, StorageSearchSession searchSession, StationaryStorage.Location storageLocation) {
         super(menu, inventory, title);
         viewport = new ChestViewport(menu.getRowCount() * 9);
         this.preference = preference;
         this.preferenceKey = preferenceKey;
+        this.searchSession = searchSession;
+        this.storageLocation = storageLocation;
         preferredMode = preference == null ? ChestViewMode.GRID : preference.getMode(preferenceKey);
     }
 
@@ -87,9 +98,16 @@ final class ChestListScreen extends ContainerScreen {
         int availableRows = (height - toolbarInset - FRAME_HEIGHT) / BASE_ROW_HEIGHT;
         boolean listAvailable = availableRows > 0;
         if (settings == null) {
-            settings = ChestListSettings.load(minecraft.gameDirectory.toPath().resolve("config"));
+            openedLevel = minecraft.level;
+            settings = ChestListSettings.load(ChestListClient.configDirectory(minecraft));
+            if (settings.keepSearch()) {
+                query = searchSession.query(settings.savedQuery());
+                searchTerms = ChestSearch.terms(query);
+                searchOpen = !query.isBlank();
+            }
+            searchSession.configure(settings, query);
         }
-        listView = listAvailable && (settingsOpen || searchOpen || preferredMode != ChestViewMode.GRID);
+        listView = listAvailable && (settingsOpen || preferredMode != ChestViewMode.GRID);
         listHeight = Math.clamp(availableRows, 1, MAX_VISIBLE_ROWS) * BASE_ROW_HEIGHT;
         viewport.setRowLimit(Math.min(settings.rows(), listHeight / MIN_ROW_HEIGHT));
         refreshViewport();
@@ -111,30 +129,39 @@ final class ChestListScreen extends ContainerScreen {
             ChestViewMode mode = modes[i];
             controls[i] = addControl(controlX, controlY, sideControls, i, mode.id,
                     button -> selectMode(mode));
-            controls[i].active = mode != preferredMode || (searchOpen && mode == ChestViewMode.GRID);
+            controls[i].active = mode != preferredMode || settingsOpen;
             controls[i].active &= mode == ChestViewMode.GRID || listAvailable;
         }
         controls[3] = addControl(controlX, controlY, sideControls, 3, "search", button -> toggleSearch());
-        controls[3].active = listAvailable;
 
         controls[4] = addControl(controlX, controlY, sideControls, 4, "settings", button -> toggleSettings());
         controls[4].active = listAvailable;
 
         searchBox = null;
+        clearSearchButton = null;
         settingsPageButton = null;
         textSizeLabelY = -1;
         rowCountLabelY = -1;
         if (settingsOpen && listView) {
             addSettingsControls();
         }
-        if (!settingsOpen && searchOpen && listView) {
+        if (!(settingsOpen && listView) && searchOpen) {
             var label = Component.translatable("chestlistview.view.search");
-            int searchWidth = 108;
+            int searchWidth = 89;
             searchBox = addRenderableWidget(new EditBox(font, leftPos + 7, topPos + 2, searchWidth, 13, label));
             searchBox.setMaxLength(120);
             searchBox.setHint(label);
             searchBox.setValue(query);
             searchBox.setResponder(this::updateSearch);
+            clearSearchButton = addRenderableWidget(Button.builder(Component.literal("×"), button -> {
+                if (!isQuickCrafting) {
+                    searchBox.setValue("");
+                    saveQuery();
+                    setInitialFocus(searchBox);
+                }
+            }).tooltip(Tooltip.create(Component.translatable("chestlistview.view.clear_search")))
+                    .bounds(searchBox.getX() + searchWidth + 2, searchBox.getY(), 17, 13).build());
+            clearSearchButton.active = !query.isEmpty();
         }
     }
 
@@ -153,7 +180,8 @@ final class ChestListScreen extends ContainerScreen {
 
     private void addSettingsControls() {
         var types = DetailType.values();
-        int totalRows = 1 + types.length;
+        int detailStart = 3;
+        int totalRows = detailStart + types.length;
         int rowsPerPage = listHeight() / SETTINGS_ROW_PITCH;
         int textSizeRows = Math.min(2, rowsPerPage);
         int pages = Math.ceilDiv(totalRows + textSizeRows, rowsPerPage);
@@ -186,14 +214,29 @@ final class ChestListScreen extends ContainerScreen {
                 addSettingsButton(x + 83, y, imageWidth - 99, Component.translatable(settings.showNames()
                                 ? "chestlistview.settings.names_on" : "chestlistview.settings.names_off"),
                         () -> changeLayout(settings.rows(), !settings.showNames()));
+            } else if (row == 1) {
+                addSearchSetting(x, y, "keep_search", settings.keepSearch(), () ->
+                        changeSearchOptions(!settings.keepSearch(), settings.highlightStorage()));
+            } else if (row == 2) {
+                Button highlight = addSearchSetting(x, y, "highlight_storage", settings.highlightStorage(), () ->
+                        changeSearchOptions(settings.keepSearch(), !settings.highlightStorage()));
+                highlight.active = settings.keepSearch();
+                highlight.setTooltip(Tooltip.create(Component.translatable("chestlistview.settings.highlight_storage_hint")));
             } else {
-                DetailType type = types[row - 1];
+                DetailType type = types[row - detailStart];
                 var label = Component.translatable("chestlistview.settings.detail." + type.id);
                 var message = Component.translatable(settings.hiddenDetails().contains(type)
                         ? "chestlistview.settings.detail_off" : "chestlistview.settings.detail_on", label);
                 addSettingsButton(x, y, imageWidth - 16, message, () -> changeSettings(settings.toggle(type)));
             }
         }
+    }
+
+    private Button addSearchSetting(int x, int y, String key, boolean enabled, Runnable action) {
+        var label = Component.translatable("chestlistview.settings." + key);
+        var message = Component.translatable(enabled ? "chestlistview.settings.detail_on"
+                : "chestlistview.settings.detail_off", label);
+        return addSettingsButton(x, y, imageWidth - 16, message, action);
     }
 
     private void addTextSizeControls(int x, int y, boolean compact) {
@@ -208,7 +251,7 @@ final class ChestListScreen extends ContainerScreen {
             Component label = Component.translatable("chestlistview.settings.text_size." + size.id);
             addRenderableWidget(Button.builder(label, button ->
                             changeSettings(new ChestListSettings(settings.rows(), settings.showNames(),
-                                    settings.hiddenDetails(), size)))
+                                    settings.hiddenDetails(), size, settings.keepSearch(), settings.highlightStorage())))
                     .bounds(x, buttonY, width, buttonHeight).build()).active = size != settings.textSize();
             x += width + 1;
         }
@@ -230,15 +273,22 @@ final class ChestListScreen extends ContainerScreen {
     }
 
     private void changeLayout(int rows, boolean showNames) {
-        changeSettings(new ChestListSettings(rows, showNames, settings.hiddenDetails(), settings.textSize()));
+        changeSettings(new ChestListSettings(rows, showNames, settings.hiddenDetails(), settings.textSize(),
+                settings.keepSearch(), settings.highlightStorage()));
+    }
+
+    private void changeSearchOptions(boolean keepSearch, boolean highlightStorage) {
+        changeSettings(new ChestListSettings(settings.rows(), settings.showNames(), settings.hiddenDetails(),
+                settings.textSize(), keepSearch, highlightStorage));
     }
 
     private void changeSettings(ChestListSettings updated) {
         if (!settings.hiddenDetails().equals(updated.hiddenDetails())) {
             previews.clear();
         }
-        settings = updated;
-        settings.save(minecraft.gameDirectory.toPath().resolve("config"));
+        settings = updated.withQuery(query);
+        searchSession.configure(settings, query);
+        settings.save(ChestListClient.configDirectory(minecraft));
         rebuildWidgets();
     }
 
@@ -248,10 +298,6 @@ final class ChestListScreen extends ContainerScreen {
         }
         settingsOpen = false;
         preferredMode = mode;
-        if (mode == ChestViewMode.GRID) {
-            searchOpen = false;
-            updateSearch("");
-        }
         if (preference != null) {
             preference.setMode(preferenceKey, mode);
         }
@@ -263,10 +309,19 @@ final class ChestListScreen extends ContainerScreen {
         if (isQuickCrafting || draggingScrollbar) {
             return;
         }
+        if (searchBox != null && settings.keepSearch() && !query.isBlank()) {
+            if (searchBox.isFocused()) {
+                setFocused(null);
+            } else {
+                setInitialFocus(searchBox);
+            }
+            return;
+        }
         settingsOpen = false;
         searchOpen = !searchOpen;
         if (!searchOpen) {
             updateSearch("");
+            saveQuery();
         }
         hoveredSlot = null;
         rebuildWidgets();
@@ -277,31 +332,50 @@ final class ChestListScreen extends ContainerScreen {
 
     private void updateSearch(String value) {
         query = value;
-        String normalized = value.strip().toLowerCase(Locale.ROOT);
-        searchTerms = normalized.isEmpty() ? new String[0] : normalized.split("\\s+");
+        searchTerms = ChestSearch.terms(value);
+        searchSession.configure(settings, value);
+        if (clearSearchButton != null) {
+            clearSearchButton.active = !value.isEmpty();
+        }
         refreshViewport();
         viewport.scroll(-viewport.firstEntry());
         hoveredSlot = null;
     }
 
+    private void saveQuery() {
+        if (settings != null) {
+            ChestListSettings updated = settings.withQuery(query);
+            if (!settings.equals(updated)) {
+                settings = updated;
+                settings.save(ChestListClient.configDirectory(minecraft));
+            }
+        }
+    }
+
     private void refreshViewport() {
         boolean compact = listView && preferredMode == ChestViewMode.COMPACT;
-        boolean filtering = listView && searchTerms.length > 0 && minecraft != null && minecraft.player != null;
-        viewport.refresh(index -> {
-            ItemStack stack = menu.getSlot(index).getItem();
-            if (!filtering) {
-                return !compact || !stack.isEmpty();
-            }
-            if (stack.isEmpty()) {
-                return false;
-            }
-            SearchEntry entry = searchEntries.get(index);
-            if (entry == null || !ItemStack.matches(entry.stack(), stack)) {
-                entry = new SearchEntry(stack.copy(), ChestSearch.searchableText(stack, minecraft.player));
-                searchEntries.put(index, entry);
-            }
-            return ChestSearch.matches(entry.text(), searchTerms);
-        });
+        if (listView && searchTerms.length > 0) {
+            viewport.refresh(index -> matchesSearch(menu.getSlot(index)));
+        } else {
+            viewport.refresh(index -> !compact || menu.getSlot(index).hasItem());
+        }
+    }
+
+    private boolean matchesSearch(Slot slot) {
+        ItemStack stack = slot.getItem();
+        if (stack.isEmpty() || minecraft.player == null) {
+            return false;
+        }
+        return ChestSearch.matches(searchableText(slot, stack), searchTerms);
+    }
+
+    private String searchableText(Slot slot, ItemStack stack) {
+        SearchEntry entry = searchEntries.get(slot.index);
+        if (entry == null || !ItemStack.matches(entry.stack(), stack)) {
+            entry = new SearchEntry(stack.copy(), ChestSearch.searchableText(stack, minecraft.player));
+            searchEntries.put(slot.index, entry);
+        }
+        return entry.text();
     }
 
     private int listHeight() {
@@ -447,6 +521,10 @@ final class ChestListScreen extends ContainerScreen {
     @Override
     protected void renderSlot(GuiGraphics graphics, Slot slot) {
         if (!listView) {
+            if (searchTerms.length > 0 && viewport.contains(slot.index) && matchesSearch(slot)) {
+                graphics.fill(slot.x, slot.y, slot.x + ITEM_SIZE, slot.y + ITEM_SIZE, SEARCH_MATCH_FILL);
+                graphics.renderOutline(slot.x - 1, slot.y - 1, GRID_SLOT_PITCH, GRID_SLOT_PITCH, SEARCH_MATCH_OUTLINE);
+            }
             super.renderSlot(graphics, slot);
             return;
         }
@@ -492,7 +570,8 @@ final class ChestListScreen extends ContainerScreen {
             pose.pushPose();
             pose.translate(rangeX, titleLabelY + (1 - HEADER_RANGE_SCALE) * font.lineHeight / 2, 0);
             pose.scale(HEADER_RANGE_SCALE, HEADER_RANGE_SCALE, 1);
-            if (searchBox == null || rangeX >= searchBox.getX() - leftPos + searchBox.getWidth() + 3) {
+            if (clearSearchButton == null || rangeX >= clearSearchButton.getX() - leftPos
+                    + clearSearchButton.getWidth() + 3) {
                 graphics.drawString(font, range, 0, 0, 0x404040, false);
             }
             pose.popPose();
@@ -596,6 +675,34 @@ final class ChestListScreen extends ContainerScreen {
     protected void containerTick() {
         super.containerTick();
         previews.clear();
+        int stateId = menu.getStateId();
+        if (stateId != indexedStateId) {
+            indexedStateId = stateId;
+            refreshStorageIndex();
+        }
+    }
+
+    @Override
+    public void removed() {
+        saveQuery();
+        refreshStorageIndex();
+        super.removed();
+    }
+
+    private void refreshStorageIndex() {
+        if (settings != null && settings.keepSearch() && settings.highlightStorage() && storageLocation != null
+                && minecraft.player != null && openedLevel != null && openedLevel == minecraft.level
+                && storageLocation.isPresent(openedLevel)) {
+            var texts = new HashSet<String>();
+            for (int i = 0; i < menu.getRowCount() * 9; i++) {
+                Slot slot = menu.getSlot(i);
+                ItemStack stack = slot.getItem();
+                if (!stack.isEmpty()) {
+                    texts.add(searchableText(slot, stack));
+                }
+            }
+            searchSession.remember(storageLocation, texts);
+        }
     }
 
     private record SearchEntry(ItemStack stack, String text) {}
@@ -712,7 +819,11 @@ final class ChestListScreen extends ContainerScreen {
         }
         if (searchBox != null && searchBox.isFocused()) {
             if (keyCode == GLFW.GLFW_KEY_ESCAPE) {
-                toggleSearch();
+                if (settings.keepSearch()) {
+                    setFocused(null);
+                } else {
+                    toggleSearch();
+                }
             } else if (keyCode == GLFW.GLFW_KEY_ENTER || keyCode == GLFW.GLFW_KEY_KP_ENTER
                     || keyCode == GLFW.GLFW_KEY_TAB) {
                 setFocused(null);

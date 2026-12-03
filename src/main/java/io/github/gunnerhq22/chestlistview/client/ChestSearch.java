@@ -12,6 +12,11 @@ import net.neoforged.fml.ModList;
 final class ChestSearch {
     private ChestSearch() {}
 
+    static String[] terms(String query) {
+        String normalized = query.strip().toLowerCase(Locale.ROOT);
+        return normalized.isEmpty() ? new String[0] : normalized.split("\\s+");
+    }
+
     static String searchableText(ItemStack stack, Player player) {
         var id = BuiltInRegistries.ITEM.getKey(stack.getItem());
         StringBuilder text = new StringBuilder(stack.getHoverName().getString())

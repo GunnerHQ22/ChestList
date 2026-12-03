@@ -12,6 +12,12 @@ Chest List View is a client-side mod for **Minecraft Java Edition 1.21.1** on **
 | **S** | Search the open container by item name, registry ID, mod name, tooltip text, or durability. Search is case-insensitive and every typed word must match. |
 | **\*** | Open List settings. |
 
+Search stays open when switching views. In Grid, matching storage slots are highlighted and every slot remains visible. In List and Compact, search filters to matching items.
+
+Enable **Keep search between chests** in List settings to save your query across containers, dimensions, and game restarts. Use **×** beside the search field to clear the query and highlights.
+
+Enable **Highlight matching storage** to outline nearby matches within 32 blocks while no menu is open. The client remembers item text from supported stationary containers you open, with separate records for each world or server and dimension. Reopening storage refreshes its entry. The periodic cleanup removes entries for broken or replaced containers in loaded chunks. Clearing a query keeps the storage index for later searches.
+
 Scroll with the mouse wheel, drag the scrollbar, or click its track. The header shows the visible range, such as `16-22 of 54`. Each row uses the original inventory slot, so shift-clicking, hotbar swaps, double-click collection, and drag distribution work through Minecraft's normal inventory controls. Use Grid or the full List to place items into empty slots.
 
 ## List settings
@@ -36,3 +42,5 @@ Saved views are scoped to the world or server, dimension, and container location
 Use **NeoForge 21.1.200 or later in the 21.1 series** for **Minecraft Java Edition 1.21.1**. Place the Chest List View JAR in your client's `mods` folder. Multiplayer servers require no installation.
 
 Created by **GunnerHQ22**. Mod ID `chestlistview`. Licensed under [MIT](LICENSE).
+
+Chest List View keeps its settings, saved chest views, and per-world storage indexes in `config/chestlistview/`. Existing Chest List View files move there automatically when you run the updated mod.

@@ -11,18 +11,29 @@ import java.util.EnumSet;
 import java.util.Properties;
 import java.util.Set;
 
-record ChestListSettings(int rows, boolean showNames, Set<DetailType> hiddenDetails, TextSize textSize) {
+record ChestListSettings(int rows, boolean showNames, Set<DetailType> hiddenDetails, TextSize textSize,
+                         boolean keepSearch, boolean highlightStorage, String savedQuery) {
     static final int MIN_ROWS = 4;
     static final int MAX_ROWS = 10;
     private static final int DEFAULT_ROWS = 7;
-    private static final String FILE_NAME = "chestlistview-layout.properties";
+    private static final String FILE_NAME = "layout.properties";
 
     ChestListSettings {
         hiddenDetails = Set.copyOf(hiddenDetails);
     }
 
     ChestListSettings(int rows, boolean showNames) {
-        this(rows, showNames, Set.of(), TextSize.DEFAULT);
+        this(rows, showNames, Set.of(), TextSize.DEFAULT, false, false);
+    }
+
+    ChestListSettings(int rows, boolean showNames, Set<DetailType> hiddenDetails, TextSize textSize,
+                      boolean keepSearch, boolean highlightStorage) {
+        this(rows, showNames, hiddenDetails, textSize, keepSearch, highlightStorage, "");
+    }
+
+    ChestListSettings withQuery(String query) {
+        return new ChestListSettings(rows, showNames, hiddenDetails, textSize, keepSearch, highlightStorage,
+                keepSearch && !query.isBlank() ? query : "");
     }
 
     ChestListSettings toggle(DetailType type) {
@@ -31,7 +42,7 @@ record ChestListSettings(int rows, boolean showNames, Set<DetailType> hiddenDeta
         if (!hidden.remove(type)) {
             hidden.add(type);
         }
-        return new ChestListSettings(rows, showNames, hidden, textSize);
+        return new ChestListSettings(rows, showNames, hidden, textSize, keepSearch, highlightStorage, savedQuery);
     }
 
     static ChestListSettings load(Path configDirectory) {
@@ -57,7 +68,10 @@ record ChestListSettings(int rows, boolean showNames, Set<DetailType> hiddenDeta
             }
         }
         return new ChestListSettings(rows, !"false".equalsIgnoreCase(properties.getProperty("showNames")), hidden,
-                TextSize.fromId(properties.getProperty("textSize")));
+                TextSize.fromId(properties.getProperty("textSize")),
+                Boolean.parseBoolean(properties.getProperty("keepSearch")),
+                Boolean.parseBoolean(properties.getProperty("highlightStorage")))
+                .withQuery(properties.getProperty("searchQuery", ""));
     }
 
     void save(Path configDirectory) {
@@ -65,12 +79,17 @@ record ChestListSettings(int rows, boolean showNames, Set<DetailType> hiddenDeta
         properties.setProperty("rows", Integer.toString(rows));
         properties.setProperty("showNames", Boolean.toString(showNames));
         properties.setProperty("textSize", textSize.id);
+        properties.setProperty("keepSearch", Boolean.toString(keepSearch));
+        properties.setProperty("highlightStorage", Boolean.toString(highlightStorage));
+        if (keepSearch && !savedQuery.isEmpty()) {
+            properties.setProperty("searchQuery", savedQuery);
+        }
         for (DetailType type : DetailType.values()) {
             properties.setProperty(type.propertyKey(), Boolean.toString(!hiddenDetails.contains(type)));
         }
         try {
             Files.createDirectories(configDirectory);
-            Path temporary = Files.createTempFile(configDirectory, "chestlistview-layout-", ".tmp");
+            Path temporary = Files.createTempFile(configDirectory, "layout-", ".tmp");
             Path target = configDirectory.resolve(FILE_NAME);
             try {
                 try (var writer = Files.newBufferedWriter(temporary)) {

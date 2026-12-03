@@ -18,8 +18,8 @@ final class ChestViewPreference {
     private final Path file;
     private final Properties savedModes = new Properties();
 
-    ChestViewPreference(Path gameDirectory) {
-        file = gameDirectory.resolve("config").resolve("chestlistview-chests.properties");
+    ChestViewPreference(Path configDirectory) {
+        file = configDirectory.resolve("chests.properties");
         try (var reader = Files.newBufferedReader(file)) {
             savedModes.load(reader);
             savedModes.entrySet().removeIf(entry -> ChestViewMode.fromId(entry.getValue().toString()) == ChestViewMode.GRID);

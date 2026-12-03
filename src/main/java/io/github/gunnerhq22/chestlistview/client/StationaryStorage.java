@@ -38,8 +38,9 @@ final class StationaryStorage {
             }
         }
 
+        BlockPos other = null;
         if (paired) {
-            BlockPos other = pos.relative(ChestBlock.getConnectedDirection(state));
+            other = pos.relative(ChestBlock.getConnectedDirection(state));
             if (!isLoaded(level, other)) {
                 return null;
             }
@@ -50,10 +51,12 @@ final class StationaryStorage {
                 return null;
             }
             if (other.compareTo(pos) < 0) {
+                BlockPos clicked = pos;
                 pos = other;
+                other = clicked;
             }
         }
-        return new Location(pos, storageType(state, paired));
+        return new Location(pos, storageType(state, paired), other);
     }
 
     private static boolean matchesTitle(ClientLevel level, BlockPos pos, BlockState state,
@@ -79,7 +82,7 @@ final class StationaryStorage {
         return storageType(state, chestType(state) != ChestType.SINGLE).equals(type);
     }
 
-    private static boolean isLoaded(ClientLevel level, BlockPos pos) {
+    static boolean isLoaded(ClientLevel level, BlockPos pos) {
         return level.getChunkSource().hasChunk(pos.getX() >> 4, pos.getZ() >> 4);
     }
 
@@ -102,5 +105,12 @@ final class StationaryStorage {
         return "block:" + BuiltInRegistries.BLOCK.getKey(state.getBlock()) + (paired ? "/double" : "/single");
     }
 
-    record Location(BlockPos pos, String type) {}
+    record Location(BlockPos pos, String type, BlockPos other) {
+        boolean isPresent(ClientLevel level) {
+            return isLoaded(level, pos) && keepPreference(level, pos, type)
+                    && (other == null || (isLoaded(level, other) && keepPreference(level, other, type)
+                    && pos.relative(ChestBlock.getConnectedDirection(level.getBlockState(pos))).equals(other)
+                    && other.relative(ChestBlock.getConnectedDirection(level.getBlockState(other))).equals(pos)));
+        }
+    }
 }
